@@ -1,1 +1,301 @@
-GLOW 
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GLOW SURVIVAL - DELUXE FIXED</title>
+    <style>
+        body { 
+            margin: 0; background: #000; color: white; 
+            font-family: 'Arial Black', sans-serif; overflow: hidden; 
+            touch-action: none; display: flex; align-items: center; justify-content: center; height: 100vh;
+        }
+        #ui-layer { 
+            position: absolute; z-index: 100; width: 100%; text-align: center; pointer-events: none; 
+        }
+        .menu-box { 
+            display: inline-block; background: rgba(0,0,0,0.8); padding: 30px; 
+            border: 2px solid #fff; border-radius: 10px; pointer-events: auto;
+            box-shadow: 0 0 50px rgba(255,255,255,0.1);
+        }
+        h1 { font-size: 36px; letter-spacing: 4px; margin: 0 0 10px; text-shadow: 0 0 15px #fff; }
+        .btn {
+            background: transparent; border: 2px solid #fff; color: #fff;
+            padding: 12px; margin: 5px; cursor: pointer; font-size: 16px;
+            font-weight: bold; width: 220px; transition: 0.2s;
+        }
+        .btn:hover { background: #fff; color: #000; }
+        #scoreBoard { 
+            position: absolute; top: 20px; width: 100%; text-align: center; 
+            z-index: 50; pointer-events: none; display: none;
+        }
+        #scoreNum { font-size: 48px; }
+        canvas { background: #000; display: block; z-index: 10; }
+        .fever { color: #0ff; text-shadow: 0 0 20px #0ff; }
+        .slow { color: #f0f; text-shadow: 0 0 20px #f0f; }
+    </style>
+</head>
+<body>
+
+<div id="scoreBoard">
+    <div id="scoreNum">0</div>
+    <div style="font-size: 14px; color: #aaa;">RANK <span id="rankDisp">D</span> | <span id="shieldDisp">SHIELD: OFF</span></div>
+</div>
+
+<div id="ui-layer">
+    <div id="titleScreen" class="menu-box">
+        <h1>GLOW SURVIVAL</h1>
+        <div id="titleBest" style="color:#fb0; margin-bottom: 15px;">BEST: 0</div>
+        <button class="btn" onclick="startGame(13)">SMALL FIELD</button><br>
+        <button class="btn" onclick="startGame(19)">MEDIUM FIELD</button><br>
+        <button class="btn" onclick="startGame(25)">LARGE FIELD</button>
+    </div>
+
+    <div id="gameOverScreen" class="menu-box" style="display:none;">
+        <h1 style="color: #f00;">DESTROYED</h1>
+        <p id="finalScore" style="font-size: 32px; margin: 10px 0;"></p>
+        <button class="btn" onclick="showTitle()">TITLE</button>
+    </div>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const titleScreen = document.getElementById("titleScreen");
+    const gameOverScreen = document.getElementById("gameOverScreen");
+    const scoreBoard = document.getElementById("scoreBoard");
+    const scoreNum = document.getElementById("scoreNum");
+    const rankDisp = document.getElementById("rankDisp");
+    const shieldDisp = document.getElementById("shieldDisp");
+
+    let ROWS, COLS, TILE_SIZE, pathIndices = [];
+    let gameState = "title";
+    let player, lasers = [], activeMissions = [], particles = [], floatingTexts = [];
+    let score = 0, spawnTimer = 0, difficulty = 0, shake = 0, feverMode = 0, slowMode = 0, hasShield = false;
+    let highScore = localStorage.getItem("glow_best_vFinal") || 0;
+
+    const LASER_TYPES = {
+        NORMAL: { warn: "rgba(255,100,0,", fire: "#ff0000", glow: "red" },
+        TWIN:   { warn: "rgba(0,255,255,", fire: "#00ffff", glow: "cyan" },
+        TRIPLE: { warn: "rgba(255,0,255,", fire: "#ff00ff", glow: "magenta" },
+        CROSS:  { warn: "rgba(255,255,0,", fire: "#ffffff", glow: "white" }
+    };
+
+    function setupCanvas(size) {
+        ROWS = COLS = size;
+        const baseSize = Math.min(window.innerWidth * 0.95, window.innerHeight * 0.7);
+        TILE_SIZE = baseSize / size;
+        const dpr = window.devicePixelRatio || 1;
+        canvas.width = (COLS * TILE_SIZE) * dpr;
+        canvas.height = (ROWS * TILE_SIZE) * dpr;
+        canvas.style.width = (COLS * TILE_SIZE) + "px";
+        canvas.style.height = (ROWS * TILE_SIZE) + "px";
+        ctx.scale(dpr, dpr);
+        pathIndices = [];
+        for (let i = 3; i <= size - 4; i += 2) pathIndices.push(i);
+    }
+
+    function showTitle() {
+        gameState = "title";
+        titleScreen.style.display = "block";
+        gameOverScreen.style.display = "none";
+        scoreBoard.style.display = "none";
+        document.getElementById("titleBest").innerText = "BEST: " + Math.floor(highScore);
+        setupCanvas(19);
+        lasers = [];
+    }
+
+    function startGame(size) {
+        setupCanvas(size);
+        gameState = "playing";
+        score = 0; spawnTimer = 0; difficulty = 0; shake = 0; feverMode = 0; slowMode = 0; hasShield = false;
+        lasers = []; activeMissions = []; particles = []; floatingTexts = [];
+        titleScreen.style.display = "none";
+        gameOverScreen.style.display = "none";
+        scoreBoard.style.display = "block";
+        const mid = pathIndices[Math.floor(pathIndices.length / 2)];
+        player = { gridX: mid, gridY: mid, renderX: mid, renderY: mid, size: TILE_SIZE * 0.7, speed: 0.25, trail: [] };
+        spawnMissionSet();
+    }
+
+    function spawnMissionSet() {
+        activeMissions = [];
+        const r = Math.random();
+        if (r < 0.6) spawnMission("green");
+        else if (r < 0.8) for(let i=0; i<3; i++) spawnMission("blue");
+        else if (r < 0.93) spawnMission("purple");
+        else spawnMission("shield");
+    }
+
+    function spawnMission(type) {
+        activeMissions.push({
+            type, x: pathIndices[Math.floor(Math.random() * pathIndices.length)],
+            y: pathIndices[Math.floor(Math.random() * pathIndices.length)],
+            color: type === "green" ? "#0F0" : (type === "yellow" ? "#FF0" : (type === "blue" ? "#0AF" : (type === "purple" ? "#F0F" : "#FFF")))
+        });
+    }
+
+    function spawnLaser() {
+        const r = Math.random();
+        const pos = pathIndices[Math.floor(Math.random() * pathIndices.length)];
+        const isV = Math.random() > 0.5;
+        if (r < 0.1 * difficulty) {
+            const posH = pathIndices[Math.floor(Math.random() * pathIndices.length)];
+            lasers.push({ type: "CROSS", isV: true, pos, timer: 0, wTime: 50, aTime: 12 }, { type: "CROSS", isV: false, pos: posH, timer: 0, wTime: 50, aTime: 12 });
+        } else if (r < 0.3 * difficulty) {
+            const idx = pathIndices.indexOf(pos);
+            [idx-1, idx, idx+1].forEach(i => { if(pathIndices[i]) lasers.push({ type: "TRIPLE", isV, pos: pathIndices[i], timer: 0, wTime: 50, aTime: 12 }); });
+        } else if (r < 0.5 * difficulty) {
+            const idx = pathIndices.indexOf(pos);
+            const nextPos = (idx < pathIndices.length - 1) ? pathIndices[idx + 1] : pathIndices[idx - 1];
+            lasers.push({ type: "TWIN", isV, pos, timer: 0, wTime: 45, aTime: 12 }, { type: "TWIN", isV: nextPos, timer: 0, wTime: 45, aTime: 12 });
+        } else {
+            lasers.push({ type: "NORMAL", isV, pos, timer: 0, wTime: 40, aTime: 12 });
+        }
+    }
+
+    function update() {
+        if (gameState === "title") {
+            if (Math.random() < 0.03) spawnLaser();
+        } else if (gameState === "playing") {
+            difficulty = Math.min(1.0, score / 30000);
+            score += 0.2;
+            if (feverMode > 0) feverMode--;
+            if (slowMode > 0) slowMode--;
+
+            activeMissions.forEach((m, i) => {
+                if (player.gridX === m.x && player.gridY === m.y) {
+                    activeMissions.splice(i, 1);
+                    if (m.type === "green") { spawnMission("yellow"); score += 100; shake = 5; }
+                    else if (m.type === "yellow") { feverMode = 120; score += 1000; lasers = []; spawnMissionSet(); shake = 25; }
+                    else if (m.type === "blue") { score += 200; if(!activeMissions.some(mi=>mi.type==="blue")) { lasers = []; spawnMissionSet(); shake = 15; } }
+                    else if (m.type === "purple") { slowMode = 360; score += 200; spawnMissionSet(); shake = 10; }
+                    else if (m.type === "shield") { hasShield = true; score += 100; spawnMissionSet(); }
+                }
+            });
+
+            player.renderX += (player.gridX - player.renderX) * (feverMode > 0 ? 0.4 : 0.25);
+            player.renderY += (player.gridY - player.renderY) * (feverMode > 0 ? 0.4 : 0.25);
+            player.trail.push({x: player.renderX, y: player.renderY});
+            if (player.trail.length > 6) player.trail.shift();
+
+            spawnTimer += (slowMode > 0 ? 0.5 : 1);
+            if (spawnTimer > Math.max(5, 40 - (difficulty * 35))) { spawnLaser(); spawnTimer = 0; }
+        }
+
+        lasers.forEach((l, i) => {
+            const oldT = l.timer;
+            l.timer += (slowMode > 0 ? 0.5 : 1);
+            if (oldT <= l.wTime && l.timer > l.wTime) shake = Math.max(shake, 12);
+            if (gameState === "playing" && l.timer > l.wTime) {
+                if (feverMode <= 0 && ((l.isV && player.gridX === l.pos) || (!l.isV && player.gridY === l.pos))) {
+                    if (hasShield) { hasShield = false; lasers = []; shake = 20; }
+                    else {
+                        gameState = "gameover"; shake = 30;
+                        if (score > highScore) { highScore = score; localStorage.setItem("glow_best_vFinal", highScore); }
+                        gameOverScreen.style.display = "block";
+                        document.getElementById("finalScore").innerText = Math.floor(score);
+                    }
+                }
+            }
+            if (l.timer > l.wTime + l.aTime) lasers.splice(i, 1);
+        });
+
+        shake *= 0.9;
+        if (gameState === "playing") {
+            scoreNum.innerText = Math.floor(score);
+            scoreNum.className = feverMode > 0 ? "fever" : (slowMode > 0 ? "slow" : "");
+            rankDisp.innerText = score > 10000 ? "S" : "B";
+            shieldDisp.innerText = "SHIELD: " + (hasShield ? "ON" : "OFF");
+        }
+    }
+
+    function draw() {
+        update();
+        ctx.save();
+        if (shake > 1) ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+        ctx.fillStyle = "#000"; ctx.fillRect(0, 0, COLS * TILE_SIZE, ROWS * TILE_SIZE);
+
+        for (let r = 2; r < ROWS-2; r++) {
+            for (let c = 2; c < COLS-2; c++) {
+                if (!(c % 2 === 0 && r % 2 === 0)) {
+                    ctx.fillStyle = "#111"; ctx.fillRect(c*TILE_SIZE+1, r*TILE_SIZE+1, TILE_SIZE-2, TILE_SIZE-2);
+                }
+            }
+        }
+
+        if (gameState === "playing") {
+            activeMissions.forEach(m => {
+                ctx.fillStyle = m.color; ctx.shadowBlur = 15; ctx.shadowColor = m.color;
+                const ms = TILE_SIZE * 0.5;
+                if(m.type === "purple" || m.type === "shield") { ctx.beginPath(); ctx.arc(m.x*TILE_SIZE+TILE_SIZE/2, m.y*TILE_SIZE+TILE_SIZE/2, ms/2, 0, Math.PI*2); ctx.fill(); }
+                else { ctx.fillRect(m.x*TILE_SIZE+(TILE_SIZE-ms)/2, m.y*TILE_SIZE+(TILE_SIZE-ms)/2, ms, ms); }
+                ctx.shadowBlur = 0;
+            });
+        }
+
+        lasers.forEach(l => {
+            const col = LASER_TYPES[l.type];
+            if (l.timer <= l.wTime) {
+                const a = (Math.sin(l.timer * 0.2) + 1) / 2 * 0.7 + 0.3;
+                ctx.strokeStyle = col.warn + a + ")"; ctx.lineWidth = 4;
+                ctx.beginPath();
+                if (l.isV) {
+                    ctx.moveTo(l.pos*TILE_SIZE+5, TILE_SIZE*2); ctx.lineTo((l.pos+1)*TILE_SIZE-5, TILE_SIZE*2);
+                    ctx.moveTo(l.pos*TILE_SIZE+5, (ROWS-2)*TILE_SIZE); ctx.lineTo((l.pos+1)*TILE_SIZE-5, (ROWS-2)*TILE_SIZE);
+                } else {
+                    ctx.moveTo(TILE_SIZE*2, l.pos*TILE_SIZE+5); ctx.lineTo(TILE_SIZE*2, (l.pos+1)*TILE_SIZE-5);
+                    ctx.moveTo((COLS-2)*TILE_SIZE, l.pos*TILE_SIZE+5); ctx.lineTo((COLS-2)*TILE_SIZE, (l.pos+1)*TILE_SIZE-5);
+                }
+                ctx.stroke();
+            } else {
+                ctx.fillStyle = col.fire; ctx.shadowBlur = 20; ctx.shadowColor = col.glow;
+                if (l.isV) ctx.fillRect(l.pos*TILE_SIZE+6, 0, TILE_SIZE-12, ROWS*TILE_SIZE);
+                else ctx.fillRect(0, l.pos*TILE_SIZE+6, COLS*TILE_SIZE, TILE_SIZE-12);
+                ctx.shadowBlur = 0;
+            }
+        });
+
+        if (gameState === "playing") {
+            ctx.fillStyle = feverMode > 0 ? "#0FF" : (slowMode > 0 ? "#F0F" : "#FFF");
+            ctx.shadowBlur = 20; ctx.shadowColor = ctx.fillStyle;
+            ctx.beginPath();
+            ctx.roundRect(player.renderX*TILE_SIZE+(TILE_SIZE-player.size)/2, player.renderY*TILE_SIZE+(TILE_SIZE-player.size)/2, player.size, player.size, 4);
+            ctx.fill();
+            if (hasShield) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.stroke(); }
+        }
+
+        ctx.restore();
+        requestAnimationFrame(draw);
+    }
+
+    function movePlayer(dx, dy) {
+        if (gameState !== "playing") return;
+        const nX = player.gridX + dx, nY = player.gridY + dy;
+        if (nX >= 2 && nX <= COLS-3 && nY >= 2 && nY <= ROWS-3 && !(nX % 2 === 0 && nY % 2 === 0)) {
+            player.gridX = nX; player.gridY = nY;
+        }
+    }
+
+    window.addEventListener("keydown", e => {
+        const k = e.key.toLowerCase();
+        if (k === "w") movePlayer(0, -1); if (k === "s") movePlayer(0, 1);
+        if (k === "a") movePlayer(-1, 0); if (k === "d") movePlayer(1, 0);
+    });
+    let sX, sY;
+    window.addEventListener("touchstart", e => { sX = e.touches[0].clientX; sY = e.touches[0].clientY; });
+    window.addEventListener("touchend", e => {
+        const dX = e.changedTouches[0].clientX - sX, dY = e.changedTouches[0].clientY - sY;
+        if (Math.max(Math.abs(dX), Math.abs(dY)) > 20) {
+            if (Math.abs(dX) > Math.abs(dY)) movePlayer(dX > 0 ? 1 : -1, 0);
+            else movePlayer(0, dY > 0 ? 1 : -1);
+        }
+    });
+
+    showTitle();
+    draw(); // 描画ループを明示的に開始
+</script>
+</body>
+</html>
